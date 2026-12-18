@@ -102,7 +102,7 @@ class VADListener:
                 self.barge_requested = False
                 self.paused = False
             else:
-                time.sleep(0.4)
+                time.sleep(0.15)
                 self._drain()
                 self.paused = False
 
@@ -224,17 +224,21 @@ class VADListener:
     def start(self):
         if self.running:
             return
-        self.running = True
         self.pre_roll_frames = max(1, int(self.pre_roll_ms / self.block_ms))
-        self.stream = sd.InputStream(
-            channels=1,
-            samplerate=self.sample_rate,
-            blocksize=self.block_size,
-            device=self.device,
-            dtype='float32',
-            callback=self._callback,
-        )
-        self.stream.start()
+        try:
+            self.stream = sd.InputStream(
+                channels=1,
+                samplerate=self.sample_rate,
+                blocksize=self.block_size,
+                device=self.device,
+                dtype='float32',
+                callback=self._callback,
+            )
+            self.stream.start()
+        except Exception:
+            self.stream = None
+            raise
+        self.running = True
         self.thread = threading.Thread(target=self._loop, daemon=True)
         self.thread.start()
 

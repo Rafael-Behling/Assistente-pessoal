@@ -4,10 +4,10 @@ Assistente pessoal de voz para Linux (Wayland/X11), com IA local por padrão (Ol
 
 ## O que ela faz
 
-- **Ativação por voz**: só responde quando você chama "Sexta-Feira" (configurável); depois disso fica em conversa aberta e adormece após ~20s sem interação. O nome é reconhecido com um modelo Whisper `tiny` (resposta rápida) e o comando é transcrito com o modelo principal
+- **Ativação por voz**: só responde quando você chama "Sexta-Feira" (configurável); depois disso fica em conversa aberta e adormece após ~20s sem interação. Com a sessão fechada, um modelo Whisper `tiny` filtra o nome e o modelo principal transcreve o comando; com a sessão já aberta, a transcrição é feita uma única vez
 - **Interrupção**: diga "Sexta-Feira" **enquanto ela fala/pensa** e ela para na hora para te ouvir (barge-in); `Ctrl+X` também interrompe; `Ctrl+E` fecha o orb
 - **Voz**: transcrição local (faster-whisper), fala (edge-tts) em streaming (frase por frase), detecção de fala por VAD (energia ou Silero opcional)
-- **Aquecimento**: o modelo do Ollama é pré-carregado no boot (sem espera na primeira pergunta)
+- **Aquecimento**: o modelo do Ollama é pré-carregado no boot com o mesmo prompt fixo usado nas respostas (aquece também o cache de prompt)
 - **Comandos instantâneos** (sem LLM): horas/data, clima (wttr.in), abrir navegador/sites/pastas/apps, pesquisar na web, organizar área de trabalho, volume, música (playerctl), timers, captura de tela, bloquear tela, notícias (RSS)
 - **Memória**: histórico da conversa durante a sessão; anota fatos que você disser ("lembre que...", "meu nome é...")
 - **Interface**: orb flutuante que reage ao volume da sua voz, muda de cor por estado (azul=escutando, laranja=pensando, verde=falando) e fica apagada fora da sessão
@@ -67,10 +67,23 @@ Edite `config.json` (ou pelo menu gráfico ao abrir sem voz) — veja `config.ex
 | `activation.wake_words` | Variações aceitas do nome |
 | `activation.session_timeout_s` | Segundos de silêncio até adormecer |
 | `vad.engine` | `energy` (padrão) ou `silero` (requer `pip install silero-vad`) |
-| `stt.model` | Modelo Whisper (`tiny`, `base`, `small`...) |
+| `vad.end_silence_ms` | Silêncio que encerra a fala (menor = resposta mais rápida) |
+| `stt.model` | Modelo Whisper (`tiny`, `base`, `small`...). `base` é ~3x mais rápido que `small` |
 | `activation.barge_in` | Interromper com a voz enquanto ela fala (precisa `stt.wake_model`) |
 | `llm.mode` | `local` (Ollama) ou `api` (OpenRouter, precisa `api_key`) |
+| `llm.local.keep_alive` | Tempo que o modelo fica carregado (`-1` = nunca descarrega) |
+| `llm.local.options` | Opções do Ollama (`num_predict`, `num_ctx`, `num_thread`, `temperature`...) |
+| `llm.history_messages` | Máximo de mensagens de histórico enviadas ao modelo (padrão 6) |
+| `web_search.timeout_s` | Tempo máximo da busca na web (padrão 2s) |
 | `weather.location` | Cidade para o clima (vazio = por IP) |
+
+### Dicas de latência
+
+- Deixe `llm.local.keep_alive` em `-1` para evitar recarregar o modelo (~2s) entre perguntas.
+- `llm.local.options.num_ctx` baixo (ex.: 2048) reduz o tempo de avaliação do prompt.
+- Com a sessão de conversa já aberta, a fala é transcrita uma única vez com o modelo principal; o `tiny` só filtra quando a sessão está fechada.
+- O Piper toca o áudio direto na saída de som (sem abrir `mpv` por frase) e a busca na web roda Wikipedia e DuckDuckGo em paralelo.
+- Em CPU, usar `stt.model: "base"` acelera bastante a transcrição; `small` traz mais precisão.
 
 ## Estrutura
 

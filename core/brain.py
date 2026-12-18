@@ -32,7 +32,11 @@ class Brain:
         self.wake_prompt = ', '.join(w.title() for w in self.wake_words[:1]) + '.'
         self.session_timeout_s = float(act_cfg.get('session_timeout_s', 20))
         self.session_open_until = 0.0
+        llm_cfg = self.config.get('llm', {})
+        limit = max(2, int(llm_cfg.get('history_messages', 6)))
+        self.history_limit = limit - (limit % 2)
         self.history = []
+        self.web_timeout_s = float(self.config.get('web_search', {}).get('timeout_s', 2.0))
         self.listener = Listener()
         stt_cfg = self.config.get('stt', {})
         self.stt = STT(
@@ -65,13 +69,31 @@ class Brain:
         self.last_transcript = None
         self.last_stt_s = None
         self.last_llm_s = None
+        self.last_ttft_s = None
         self.last_command_s = None
         self.last_command = None
         self.last_model = None
 
+    def _static_system_prompt(self):
+        llm_cfg = self.config.get('llm', {})
+        base = llm_cfg.get(
+            'system_prompt',
+            'Você é a Sexta-Feira, um assistente pessoal conciso, prático e direto em português.',
+        )
+        return (
+            f"{base}\n\n"
+            "Sua resposta será lida em voz alta. Não use markdown, listas, títulos ou símbolos. "
+            "Escreva números por extenso quando fizer sentido para a fala. "
+            "Nunca diga o seu próprio nome na resposta."
+        )
+
     def _warmup_llm(self):
         try:
-            self.llm.chat([{'role': 'user', 'content': 'oi'}])
+            # Aquece o modelo e o cache de prompt com o mesmo prefixo estável usado em think().
+            self.llm.chat([
+                {'role': 'system', 'content': self._static_system_prompt()},
+                {'role': 'user', 'content': 'oi'},
+            ])
             print("[BRAIN] LLM aquecido")
         except Exception:
             pass
@@ -115,6 +137,7 @@ class Brain:
     def _norm_wake(self, text):
         text = normalize(text)
         text = text.replace('-', ' ')
+        text = re.sub(r'[^\w\s]', ' ', text)
         return re.sub(r'\s+', ' ', text).strip()
 
     def _find_wake(self, n):
@@ -155,23 +178,31 @@ class Brain:
     def _push_history(self, user, assistant):
         self.history.append({'role': 'user', 'content': user})
         self.history.append({'role': 'assistant', 'content': assistant})
-        if len(self.history) > 10:
-            self.history = self.history[-10:]
+        if len(self.history) > self.history_limit:
+            self.history = self.history[-self.history_limit:]
 
     def handle_utterance(self, audio_path, on_sentence=None):
         self._cancelled = False
         self._barge_active = False
         self.last_stt_s = 0
-        if self.stt_wake is not None:
+        # Só usa o modelo rápido (tiny) como porteiro quando a sessão está fechada.
+        # Com a sessão já aberta, transcreve uma única vez com o modelo principal.
+        if self.stt_wake is not None and not self.session_open():
             fast_text = self.transcribe_audio(audio_path, stt=self.stt_wake, initial_prompt=self.wake_prompt, delete=False)
             if not fast_text:
                 self._delete_audio(audio_path)
                 return None
-            matched, _, _ = self.check_wake(fast_text)
+            matched, _, fast_needs_attention = self.check_wake(fast_text)
             if not matched:
                 print("[BRAIN] Sem palavra de ativação, ignorando")
                 self._delete_audio(audio_path)
                 return None
+            if fast_needs_attention:
+                self._delete_audio(audio_path)
+                response = 'Sim?'
+                if on_sentence:
+                    on_sentence(response)
+                return (fast_text, '', response)
             text = self.transcribe_audio(audio_path)
             if not text:
                 return None
@@ -249,6 +280,7 @@ class Brain:
         self.last_command = None
         self.last_command_s = None
         self.last_llm_s = None
+        self.last_ttft_s = None
         self.last_model = None
         start = time.perf_counter()
         command = self.commands.run(query)
@@ -261,27 +293,22 @@ class Brain:
         self.last_command_s = time.perf_counter() - start
 
         print("[BRAIN] Pensando...")
-        llm_cfg = self.config.get('llm', {})
-        system_prompt = llm_cfg.get('system_prompt', 'Você é a Sexta-Feira, um assistente pessoal conciso, prático e direto em português.')
+        # Conteúdo estável no início para aproveitar o cache de prompt do Ollama;
+        # partes dinâmicas (fatos, contexto web, hora) ficam no final.
+        system_prompt = self._static_system_prompt()
         facts = self.memory.load_facts()
         if facts:
             system_prompt += '\n\nInformações que você sabe sobre o usuário:\n- ' + '\n- '.join(facts)
         now = datetime.now()
-        system_prompt = (
-            f"{system_prompt}\n\n"
-            f"Data e hora atuais: {format_date(now)} {now:%H:%M}. "
-            "Use essa informação para perguntas sobre data, hora ou eventos recentes."
-        )
-        system_prompt += (
-            "\n\nSua resposta será lida em voz alta. Não use markdown, listas, títulos ou símbolos. "
-            "Escreva números por extenso quando fizer sentido para a fala. "
-            "Nunca diga o seu próprio nome na resposta."
-        )
         if self.config.get('web_search', {}).get('enabled', True) and looks_like_knowledge_question(normalize(query)):
-            context = search_context(query)
+            context = search_context(query, timeout=self.web_timeout_s)
             if context:
                 print("[BRAIN] Usando contexto da web")
                 system_prompt += f"\n\nInformações da web (use como fonte atualizada):\n{context}"
+        system_prompt += (
+            f"\n\nData e hora atuais: {format_date(now)} {now:%H:%M}. "
+            "Use essa informação para perguntas sobre data, hora ou eventos recentes."
+        )
 
         messages = [
             {"role": "system", "content": system_prompt},
@@ -295,6 +322,8 @@ class Brain:
             parts = []
             pending = ''
             for chunk in self.llm.chat_stream(messages):
+                if chunk and self.last_ttft_s is None:
+                    self.last_ttft_s = time.perf_counter() - start_llm
                 if self._cancelled or self._barge_active:
                     print("[BRAIN] Stream cancelado")
                     break
@@ -302,7 +331,12 @@ class Brain:
                 while True:
                     m = re.search(r'[.!?](?:\s|$)', pending)
                     if not m:
-                        break
+                        # Frases longas: começa a falar já no primeiro trecho entre vírgulas
+                        mc = re.search(r'[,;:](?:\s|$)', pending)
+                        if mc and mc.end() >= 25:
+                            m = mc
+                        else:
+                            break
                     sentence = pending[:m.end()].strip()
                     pending = pending[m.end():]
                     if sentence:
@@ -335,6 +369,7 @@ class Brain:
             response,
             stt_s=self.last_stt_s,
             llm_s=self.last_llm_s,
+            ttft_s=self.last_ttft_s,
             command_s=self.last_command_s,
             model=self.last_model,
             command=self.last_command,

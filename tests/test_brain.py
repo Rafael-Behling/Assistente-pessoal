@@ -111,11 +111,24 @@ def test_history_in_session(tmp_path):
 
 
 def test_history_capped(tmp_path):
-    b = make_brain(tmp_path)
+    b = make_brain(tmp_path, llm={'mode': 'local', 'local': {'model': 'x'}, 'history_messages': 4})
     for i in range(10):
         b._push_history(f'u{i}', f'a{i}')
-    assert len(b.history) == 10
-    assert b.history[0]['content'] == 'u5'
+    assert len(b.history) == 4
+    assert b.history[0]['content'] == 'u8'
+
+
+def test_session_open_uses_single_stt_pass(tmp_path):
+    b = make_brain(tmp_path)
+    tiny = FakeSTT('sexta feira que horas sao')
+    main = FakeSTT('que horas são')
+    b.stt_wake = tiny
+    b.stt = main
+    b.session_open_until = time.monotonic() + 5
+    outcome = b.handle_utterance('fake.wav')
+    assert outcome is not None
+    assert tiny.calls == []
+    assert len(main.calls) == 1
 
 
 def test_session_open_reflects_wake(tmp_path):

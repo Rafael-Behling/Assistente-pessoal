@@ -80,11 +80,12 @@ def test_reminder_due():
 
 
 def test_knowledge_detection():
-    assert looks_like_knowledge_question('quem e o presidente do brasil')
-    assert looks_like_knowledge_question('o que e fotossintese')
-    assert looks_like_knowledge_question('quando surgiu a internet')
+    assert looks_like_knowledge_question('qual a cotacao do dolar')
+    assert looks_like_knowledge_question('quem ganhou o jogo ontem')
+    assert looks_like_knowledge_question('ultimas noticias')
     assert not looks_like_knowledge_question('que horas sao')
     assert not looks_like_knowledge_question('abre o youtube')
+    assert not looks_like_knowledge_question('o que e fotossintese')
 
 
 def test_volume_words(monkeypatch):

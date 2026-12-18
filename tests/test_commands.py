@@ -28,11 +28,13 @@ def test_time_variants():
 
 
 def test_month_and_year():
+    from core.commands import MONTHS
+    from datetime import datetime
     c, _ = make_commands()
     r = c.run('que mes estamos')
-    assert r.name == 'time' and 'outubro' in r.response.lower()
+    assert r.name == 'time' and MONTHS[datetime.now().month - 1] in r.response.lower()
     r2 = c.run('que ano e')
-    assert r2.name == 'time' and '2026' in r2.response
+    assert r2.name == 'time' and str(datetime.now().year) in r2.response
 
 
 def test_format_date_and_time():

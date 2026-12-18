@@ -79,13 +79,24 @@ class OrbWidget(QWidget):
             barge=self.brain if self.brain.barge_enabled else None,
             on_barge_in=self._on_barge_in,
         )
+        self._mic_timer = QTimer(self)
+        self._mic_timer.timeout.connect(self._try_start_vad)
+        self._try_start_vad()
+
+        os.system('niri msg action move-floating-window -x 0 -y 0 >/dev/null 2>&1 &')
+
+    def _try_start_vad(self):
+        if getattr(self.vad, 'running', False):
+            self._mic_timer.stop()
+            return
         try:
             self.vad.start()
             print("[ORB] Microfone aberto - fale quando quiser")
+            self._mic_timer.stop()
         except Exception as e:
-            print(f"[ORB] Erro ao abrir microfone: {e}")
-
-        os.system('niri msg action move-floating-window -x 0 -y 0 >/dev/null 2>&1 &')
+            print(f"[ORB] Erro ao abrir microfone: {e} (tentando de novo em 3s)")
+            if not self._mic_timer.isActive():
+                self._mic_timer.start(3000)
 
     def set_state(self, state):
         self.state = state
@@ -246,6 +257,14 @@ class OrbWidget(QWidget):
         self.hotkey.stop()
         self.hotkey_stop.stop()
         self.vad.stop()
+        try:
+            self.brain.tts.close()
+        except Exception:
+            pass
+        try:
+            self.brain.llm.close()
+        except Exception:
+            pass
         event.accept()
         QApplication.instance().quit()
 

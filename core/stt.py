@@ -7,13 +7,16 @@ from scipy.io import wavfile
 
 
 class STT:
-    def __init__(self, model_size="base", device="auto", compute_type=None, language="pt", beam_size=1):
+    def __init__(self, model_size="base", device="auto", compute_type=None, language="pt", beam_size=1, cpu_threads=None):
         self.model = None
         self.model_size = model_size
         self.device, detected = self._detect_device(device)
         self.compute_type = compute_type or ('int8_float16' if detected == 'cuda' else 'int8')
         self.language = language
         self.beam_size = beam_size
+        if cpu_threads is None:
+            cpu_threads = max(1, (os.cpu_count() or 2) // 2)
+        self.cpu_threads = cpu_threads
         self._lock = threading.Lock()
 
     @staticmethod
@@ -33,7 +36,10 @@ class STT:
         with self._lock:
             if self.model is None:
                 print(f"[STT] Carregando modelo Whisper {self.model_size}...")
-                self.model = WhisperModel(self.model_size, device=self.device, compute_type=self.compute_type)
+                model_kwargs = {'device': self.device, 'compute_type': self.compute_type}
+                if self.device == 'cpu':
+                    model_kwargs['cpu_threads'] = self.cpu_threads
+                self.model = WhisperModel(self.model_size, **model_kwargs)
                 print("[STT] Modelo carregado")
 
     def _read_audio(self, audio_path):
@@ -90,6 +96,7 @@ class STT:
                 no_speech_threshold=0.6,
                 log_prob_threshold=-1.0,
                 temperature=0.0,
+                without_timestamps=True,
                 initial_prompt=initial_prompt or None,
             )
             text = " ".join([segment.text for segment in segments])

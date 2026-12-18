@@ -1,32 +1,47 @@
 import re
 import html as htmllib
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 
 UA = {'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) Sexta-Feira/1.0'}
 
+_POOL = ThreadPoolExecutor(max_workers=2)
+_CACHE = {}
+_CACHE_TTL_S = 300
+_CACHE_LOCK = threading.Lock()
 
-def wikipedia_summary(query, timeout=6):
+
+def wikipedia_summary(query, timeout=2.0):
     try:
+        # Uma única requisição já traz o resumo da primeira página encontrada.
         r = httpx.get(
             'https://pt.wikipedia.org/w/api.php',
-            params={'action': 'opensearch', 'search': query, 'limit': 1, 'format': 'json'},
+            params={
+                'action': 'query',
+                'generator': 'search',
+                'gsrsearch': query,
+                'gsrlimit': 1,
+                'prop': 'extracts',
+                'exintro': 1,
+                'explaintext': 1,
+                'format': 'json',
+            },
             timeout=timeout, headers=UA,
         )
-        titles = r.json()[1]
-        if not titles:
-            return ''
-        title = titles[0].replace(' ', '_')
-        r2 = httpx.get(
-            f'https://pt.wikipedia.org/api/rest_v1/page/summary/{title}',
-            timeout=timeout, headers=UA,
-        )
-        return r2.json().get('extract', '')
+        pages = r.json().get('query', {}).get('pages', {})
+        for page in pages.values():
+            extract = page.get('extract', '')
+            if extract:
+                return extract
+        return ''
     except Exception:
         return ''
 
 
-def ddg_search(query, limit=4, timeout=6):
+def ddg_search(query, limit=4, timeout=2.0):
     try:
         r = httpx.get('https://lite.duckduckgo.com/lite/', params={'q': query}, timeout=timeout, headers=UA)
         text = r.text
@@ -42,10 +57,12 @@ def ddg_search(query, limit=4, timeout=6):
         return []
 
 
+# Só aciona busca na web para informações atuais/que mudam com o tempo;
+# perguntas gerais o modelo local responde sem o custo de latência da rede.
 KNOWLEDGE_RE = re.compile(
-    r'\b(?:quem (?:e|foi|sao)|o que (?:e|sao)|o que e|qual (?:e )?(?:a|o) (?:capital|populacao|idade)|'
-    r'quando (?:surgiu|nasceu|foi|aconteceu)|onde fica|quantos (?:anos|habitantes|paises)|'
-    r'noticias de|preco do|cotacao do)\b'
+    r'\b(?:noticias?|preco|cotacao|quanto custa|quanto ta|quem ganhou|quem venceu|'
+    r'resultado (?:do|da|de)|placar|aconteceu hoje|novidades?|lancamento|'
+    r'versao atual|ultima versao|atual|ultimo|ultima)\b'
 )
 
 
@@ -53,11 +70,32 @@ def looks_like_knowledge_question(q):
     return bool(KNOWLEDGE_RE.search(q))
 
 
-def search_context(query, chars=700):
-    wiki = wikipedia_summary(query)
+def search_context(query, chars=500, timeout=2.0):
+    key = query.strip().lower()
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        cached = _CACHE.get(key)
+    if cached and now - cached[0] < _CACHE_TTL_S:
+        return cached[1]
+
+    # Wikipedia e DuckDuckGo em paralelo, com orçamento total de ~timeout.
+    wiki_future = _POOL.submit(wikipedia_summary, query, timeout)
+    ddg_future = _POOL.submit(ddg_search, query, 4, timeout)
+    result = ''
+    try:
+        wiki = wiki_future.result(timeout=timeout + 0.2)
+    except Exception:
+        wiki = ''
     if wiki:
-        return wiki[:chars]
-    results = ddg_search(query)
-    if results:
-        return 'Resultados da busca: ' + ' | '.join(results)
-    return ''
+        result = wiki[:chars]
+    else:
+        try:
+            results = ddg_future.result(timeout=0.2)
+        except Exception:
+            results = []
+        if results:
+            result = 'Resultados da busca: ' + ' | '.join(results)
+
+    with _CACHE_LOCK:
+        _CACHE[key] = (now, result)
+    return result

@@ -72,7 +72,7 @@ class Memory:
     def count_reminders(self):
         return len(self._read_reminders())
 
-    def log_turn(self, transcript, response, stt_s=None, llm_s=None, command_s=None, model=None, command=None):
+    def log_turn(self, transcript, response, stt_s=None, llm_s=None, ttft_s=None, command_s=None, model=None, command=None):
         if not self.enabled:
             return
         try:
@@ -89,6 +89,8 @@ class Memory:
                 entry["command_s"] = round(command_s, 2)
             if llm_s is not None:
                 entry["llm_s"] = round(llm_s, 2)
+            if ttft_s is not None:
+                entry["ttft_s"] = round(ttft_s, 2)
             if model:
                 entry["model"] = model
             path = self.dir / f"{now:%Y-%m-%d}.jsonl"
